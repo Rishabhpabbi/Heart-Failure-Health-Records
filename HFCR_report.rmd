@@ -1,0 +1,1644 @@
+---
+title: "Heart Faliure Clinical Records"
+author: "Rishabh Pabbi (V00995199)"
+date: "2025-09-24"
+output: pdf_document
+latex_engine: xelatex
+geometry: "left=0.5cm, right=0.5cm, top=1cm, bottom=1cm"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+```
+
+# 1. Introduction and Dataset Description
+
+## 1.1 Dataset Overview
+
+The Heart Failure Clinical Records dataset contains medical records of 299 patients who had heart failure, collected during their follow-up period. This dataset was obtained from the UCI Machine Learning Repository and is particularly suitable for survival analysis as it contains both time-to-event information and censoring indicators.
+
+The dataset was originally published in the study: *Chicco, D., & Jurman, G. (2020). Machine learning can predict survival of patients with heart failure from serum creatinine and ejection fraction alone. BMC Medical Informatics and Decision Making, 20(1), 16.*
+
+## 1.2 Clinical Context
+
+Heart failure is a serious medical condition where the heart cannot pump enough blood to meet the body's needs. This dataset captures various clinical features that are commonly monitored in heart failure patients, including biochemical markers, demographic information, and comorbidity indicators. The follow-up period ranges from 4 to 285 days, during which patient survival was tracked.
+
+## 1.3 Variable Descriptions
+
+The dataset contains 13 clinical features:
+
+- **age**: Age of the patient (years)
+- **anaemia**: Decrease of red blood cells or hemoglobin (0=No, 1=Yes)
+- **creatinine_phosphokinase**: Level of the CPK enzyme in the blood (mcg/L)
+- **diabetes**: If the patient has diabetes (0=No, 1=Yes)
+- **ejection_fraction**: Percentage of blood leaving the heart at each contraction (%)
+- **high_blood_pressure**: If the patient has hypertension (0=No, 1=Yes)
+- **platelets**: Platelets in the blood (kiloplatelets/mL)
+- **serum_creatinine**: Level of serum creatinine in the blood (mg/dL)
+- **serum_sodium**: Level of serum sodium in the blood (mEq/L)
+- **sex**: Gender (0=Female, 1=Male)
+- **smoking**: If the patient smokes (0=No, 1=Yes)
+- **time**: Follow-up period (days) - **Time-to-event variable**
+- **DEATH_EVENT**: If the patient died during the follow-up period (0=No, 1=Yes) - **Censoring indicator**
+
+# 2. Data Loading and Preparation
+
+```{r load-data}
+# Load required libraries
+library(survival)
+library(knitr)
+library(kableExtra)
+
+# Read the dataset
+data <- read.csv("HFCR_dataset.csv", header = TRUE)
+
+# Check structure
+str(data)
+
+# Check for missing values
+missing_values <- colSums(is.na(data))
+print("Missing values per column:")
+print(missing_values)
+```
+
+# 3. Descriptive Statistics
+
+## 3.1 Summary Statistics for Continuous Variables
+
+```{r continuous-stats}
+# Select continuous variables
+continuous_vars <- c("age", "creatinine_phosphokinase", "ejection_fraction", 
+                     "platelets", "serum_creatinine", "serum_sodium", "time")
+
+# Calculate descriptive statistics
+desc_stats <- data.frame(
+  N = sapply(continuous_vars, function(x) sum(!is.na(data[,x]))),
+  Mean = round(sapply(continuous_vars, function(x) mean(data[,x], na.rm=TRUE)), 2),
+  SD = round(sapply(continuous_vars, function(x) sd(data[,x], na.rm=TRUE)), 2),
+  Min = round(sapply(continuous_vars, function(x) min(data[,x], na.rm=TRUE)), 2),
+  Q1 = round(sapply(continuous_vars, function(x) quantile(data[,x], 0.25, na.rm=TRUE)), 2),
+  Median = round(sapply(continuous_vars, function(x) median(data[,x], na.rm=TRUE)), 2),
+  Q3 = round(sapply(continuous_vars, function(x) quantile(data[,x], 0.75, na.rm=TRUE)), 2),
+  Max = round(sapply(continuous_vars, function(x) max(data[,x], na.rm=TRUE)), 2)
+)
+
+# Display table using kable
+kable(desc_stats, caption = "Descriptive Statistics for Continuous Variables") %>%
+  kable_styling(bootstrap_options = c("striped", "hover", "condensed"), 
+                full_width = FALSE)
+```
+
+## 3.2 Frequency Tables for Binary Variables
+
+```{r binary-stats}
+# Select binary variables
+binary_vars <- c("anaemia", "diabetes", "high_blood_pressure", 
+                 "sex", "smoking", "DEATH_EVENT")
+
+# Create frequency table
+freq_table <- data.frame()
+for(var in binary_vars) {
+  tab <- table(data[,var])
+  prop <- round(prop.table(tab) * 100, 1)
+  
+  freq_table <- rbind(freq_table,
+    data.frame(
+      Variable = var,
+      Category_0 = paste0(tab[1], " (", prop[1], "%)"),
+      Category_1 = paste0(tab[2], " (", prop[2], "%)")
+    )
+  )
+}
+
+# Add interpretive labels
+freq_table$Interpretation <- c(
+  "0=No Anaemia, 1=Anaemia",
+  "0=No Diabetes, 1=Diabetes", 
+  "0=No Hypertension, 1=Hypertension",
+  "0=Female, 1=Male",
+  "0=Non-smoker, 1=Smoker",
+  "0=Survived, 1=Death"
+)
+
+# Display table
+kable(freq_table, 
+      col.names = c("Variable", "Category 0", "Category 1", "Interpretation"),
+      caption = "Frequency Distribution of Binary Variables") %>%
+  kable_styling(bootstrap_options = c("striped", "hover", "condensed"), 
+                full_width = FALSE)
+```
+
+## 3.3 Overall Summary
+
+```{r overall-summary}
+# Basic summary of all variables
+summary(data)
+```
+
+# 4. Data Visualization
+
+## 4.1 Histogram Plots for Continuous Variables
+
+```{r histograms, fig.width=12, fig.height=10}
+# Set up plotting area
+par(mfrow = c(3, 3))
+
+# Create histograms for each continuous variable
+for(var in continuous_vars) {
+  hist(data[,var], 
+       main = paste("Distribution of", var),
+       xlab = var,
+       col = "lightblue",
+       border = "darkblue",
+       breaks = 20)
+  
+  # Add vertical line for mean
+  abline(v = mean(data[,var], na.rm=TRUE), 
+         col = "red", lwd = 2, lty = 2)
+  
+  # Add legend
+  legend("topright", 
+         legend = c(paste("Mean =", round(mean(data[,var], na.rm=TRUE), 2))),
+         col = "red", lty = 2, lwd = 2, cex = 0.8)
+}
+
+# Reset plotting parameters
+par(mfrow = c(1, 1))
+```
+
+## 4.2 Bar Plots for Binary Variables
+
+```{r barplots, fig.width=12, fig.height=8}
+# Set up plotting area
+par(mfrow = c(2, 3))
+
+# Create bar plots for binary variables
+for(var in binary_vars) {
+  counts <- table(data[,var])
+  
+  barplot(counts,
+          main = paste("Distribution of", var),
+          xlab = var,
+          ylab = "Frequency",
+          col = c("lightgreen", "lightcoral"),
+          names.arg = c("0", "1"))
+  
+  # Add count labels on bars
+  text(x = c(0.7, 1.9), 
+       y = counts/2, 
+       labels = counts, 
+       cex = 1.2)
+}
+
+# Reset plotting parameters
+par(mfrow = c(1, 1))
+```
+
+## 4.3 Pair Plots of Key Covariates
+
+```{r pairplot1, fig.width=10, fig.height=10}
+# Select key continuous covariates for pair plot
+key_covariates <- data[, c("age", "ejection_fraction", "serum_creatinine", 
+                           "serum_sodium", "time")]
+
+# Create pair plot with color coding by death event
+pairs(key_covariates,
+      main = "Pairwise Scatterplot Matrix of Key Continuous Variables",
+      col = ifelse(data$DEATH_EVENT == 1, "red", "blue"),
+      pch = 19, cex = 0.5)
+
+# Add legend
+legend("bottomright", 
+       legend = c("Survived", "Death"), 
+       col = c("blue", "red"), 
+       pch = 19, cex = 0.8)
+```
+
+```{r pairplot2, fig.width=10, fig.height=10}
+# Additional pair plot for biomarkers
+biomarkers <- data[, c("creatinine_phosphokinase", "platelets", 
+                       "serum_creatinine", "ejection_fraction")]
+
+pairs(biomarkers,
+      main = "Pairwise Scatterplot Matrix of Biomarkers",
+      col = ifelse(data$DEATH_EVENT == 1, "red", "blue"),
+      pch = 19, cex = 0.5)
+
+legend("bottomright", 
+       legend = c("Survived", "Death"), 
+       col = c("blue", "red"), 
+       pch = 19, cex = 0.8)
+```
+
+## 4.4 Boxplots by Survival Status
+
+```{r boxplots, fig.width=12, fig.height=10}
+# Create boxplots comparing survivors vs non-survivors
+par(mfrow = c(3, 3))
+
+for(var in continuous_vars) {
+  boxplot(data[,var] ~ data$DEATH_EVENT,
+          main = paste(var, "by Survival Status"),
+          xlab = "Death Event (0=Survived, 1=Death)",
+          ylab = var,
+          col = c("lightgreen", "lightcoral"))
+}
+
+par(mfrow = c(1, 1))
+```
+
+# 5. Correlation Analysis
+
+```{r correlation, fig.width=10, fig.height=8}
+# Calculate correlation matrix for continuous variables
+cor_matrix <- cor(data[, continuous_vars], use = "complete.obs")
+
+# Round correlations
+cor_matrix <- round(cor_matrix, 2)
+
+# Display correlation matrix
+kable(cor_matrix, 
+      caption = "Correlation Matrix of Continuous Variables") %>%
+  kable_styling(bootstrap_options = c("striped", "hover", "condensed"), 
+                full_width = FALSE)
+
+# Visualize correlation matrix
+par(mar = c(5, 5, 4, 2))
+image(1:ncol(cor_matrix), 1:nrow(cor_matrix), 
+      t(cor_matrix)[, nrow(cor_matrix):1],
+      #col = heat.colors(20),
+      xlab = "", ylab = "",
+      axes = FALSE,
+      main = "Correlation Heatmap")
+
+# Add variable names
+axis(1, at = 1:ncol(cor_matrix), labels = colnames(cor_matrix), las = 2)
+axis(2, at = 1:nrow(cor_matrix), labels = rev(rownames(cor_matrix)), las = 2)
+
+# Add correlation values
+for(i in 1:nrow(cor_matrix)) {
+  for(j in 1:ncol(cor_matrix)) {
+    text(j, nrow(cor_matrix) - i + 1, 
+         cor_matrix[i, j], cex = 0.7)
+  }
+}
+```
+
+# 6. Survival Analysis Specific Statistics
+
+## 6.1 Event Rate and Follow-up Time
+
+```{r survival-stats}
+# Calculate event rate
+event_rate <- mean(data$DEATH_EVENT)
+censoring_rate <- 1 - event_rate
+
+# Follow-up time statistics
+followup_stats <- data.frame(
+  Metric = c("Total Patients", "Deaths", "Censored", 
+             "Event Rate (%)", "Censoring Rate (%)",
+             "Median Follow-up (days)", "Mean Follow-up (days)",
+             "Min Follow-up (days)", "Max Follow-up (days)"),
+  Value = c(
+    nrow(data),
+    sum(data$DEATH_EVENT),
+    sum(1 - data$DEATH_EVENT),
+    round(event_rate * 100, 1),
+    round(censoring_rate * 100, 1),
+    round(median(data$time), 1),
+    round(mean(data$time), 1),
+    min(data$time),
+    max(data$time)
+  )
+)
+
+kable(followup_stats, 
+      caption = "Survival Analysis Summary Statistics") %>%
+  kable_styling(bootstrap_options = c("striped", "hover", "condensed"), 
+                full_width = FALSE)
+```
+
+## 6.2 Kaplan Meier Estimator
+
+```{r Kaplan Meier Estimator}
+# Create Kaplan Meier Estimator for the above dataset
+result.km <- survfit(Surv(time,DEATH_EVENT)~1,data = data,type="fh",conf.type="log-log")
+summary(result.km,times=c(30,60,90,120,150,180,210,240))
+
+# plot overall curve with 95% confidence interval
+plot(result.km,
+     main = "Overall Kaplan-Meier Survival Curve\nHeart Failure Patients",
+     xlab = "Time (days)",
+     ylab = "Survival Probability",
+     lwd = 2,
+     conf.int = TRUE,
+     mark.time = TRUE,
+     cex = 0.8)
+
+# Cumulative Hazard Function in Heart Failure Clinical Records
+plot(result.km,
+     main = "Cumulative Hazard Function in Heart Failure Clinical Records",
+     xlab = "Time (days)",
+     ylab = "Cumulative Hazard",
+     fun = "cumhaz",
+     lwd = 2,
+     conf.int = TRUE,
+     mark.time = TRUE,
+     cex = 0.8)
+
+# median is NA because the Km curve is above 0.5 threshold
+result.km
+
+# median follow-up time
+delta.followup <- 1-data$DEATH_EVENT
+med_follow_up <-survfit(Surv(time, delta.followup) ~ 1,data = data,type="fh",conf.type="log-log")
+plot(med_follow_up,
+     main = "Reverse Kaplan-Meier Survival Curve\nHeart Failure Patients",
+     xlab = "Time (days)",
+     ylab = "Survival Probability",
+     conf.int = TRUE,
+     mark.time = TRUE)
+med_follow_up
+
+
+```
+
+## 6.3 Binary Variable Stratified Analysis
+
+* Null Hypothesis (H0): There is no difference in survival between smokers and non-smokers
+* Alternative Hypothesis (H1): There is a significant difference in survival between smokers and non-smokers
+
+```{r smoking stratified analysis}
+km_smoking <- survfit(Surv(time,DEATH_EVENT) ~ smoking, data = data)
+
+# Plot
+plot(km_smoking,
+     main = "Survival Curves by Smoking Status",
+     xlab = "Time (days)",
+     ylab = "Survival Probability",
+     col = c("blue", "red"),
+     lwd = 1,
+     conf.int = FALSE)
+legend("topright", 
+       legend = c("Non-smoker", "Smoker"),
+       col = c("blue", "red"),
+       lty = 1, lwd = 2)
+grid()
+
+# Log-rank test (equal weights at all time points)
+logrank_smoking <- survdiff(Surv(time,DEATH_EVENT) ~ smoking, data = data, rho = 0)
+print("Log-rank Test for Smoking:")
+print(logrank_smoking)
+
+# Gehan-Wilcoxon test (more weight to early events)
+gehan_smoking <- survdiff(Surv(time,DEATH_EVENT) ~ smoking, data = data, rho = 1)
+print("Gehan-Wilcoxon Test for Smoking:")
+print(gehan_smoking)
+
+# Extract p-values
+logrank_p <- 1 - pchisq(logrank_smoking$chisq, df = 1)
+gehan_p <- 1 - pchisq(gehan_smoking$chisq, df = 1)
+
+# Summary table
+smoking_results <- data.frame(
+  Test = c("Log-rank", "Gehan-Wilcoxon"),
+  Chi_Square = c(logrank_smoking$chisq, gehan_smoking$chisq),
+  P_Value = c(logrank_p, gehan_p),
+  Decision = c(
+    ifelse(logrank_p < 0.05, "Reject H0", "Fail to reject H0"),
+    ifelse(gehan_p < 0.05, "Reject H0", "Fail to reject H0")
+  )
+)
+kable(smoking_results, digits = 4, caption = "Smoking Status Test Results")
+```
+- Based on Log Rank Test and Gehan P test, there is a significant evidence that there is no difference in survival between smoker and non-smoker.
+
+* Null Hypothesis (H0): There is no difference in survival between Males and Females
+* Alternative Hypothesis (H1): There is a significant difference in survival between Males and Females
+
+```{r sex stratified analysis}
+km_sex <- survfit(Surv(time,DEATH_EVENT) ~ sex, data = data)
+
+# Plot
+plot(km_smoking,
+     main = "Survival Curves by Sexuality",
+     xlab = "Time (days)",
+     ylab = "Survival Probability",
+     col = c("blue", "red"),
+     lwd = 1,
+     conf.int = FALSE)
+legend("topright", 
+       legend = c("Female", "Male"),
+       col = c("blue", "red"),
+       lty = 1, lwd = 2)
+grid()
+
+# Log-rank test (equal weights at all time points)
+logrank_sex <- survdiff(Surv(time,DEATH_EVENT) ~ sex, data = data, rho = 0)
+print("Log-rank Test for Sex:")
+print(logrank_sex)
+
+# Gehan-Wilcoxon test (more weight to early events)
+gehan_sex <- survdiff(Surv(time,DEATH_EVENT) ~ sex, data = data, rho = 1)
+print("Gehan-Wilcoxon Test for Sex:")
+print(gehan_sex)
+
+# Extract p-values
+sex_logrank_p <- 1 - pchisq(logrank_sex$chisq, df = 1)
+sex_gehan_p <- 1 - pchisq(gehan_sex$chisq, df = 1)
+
+# Summary table
+sex_results <- data.frame(
+  Test = c("Log-rank", "Gehan-Wilcoxon"),
+  Chi_Square = c(logrank_sex$chisq, gehan_sex$chisq),
+  P_Value = c(sex_logrank_p, sex_gehan_p),
+  Decision = c(
+    ifelse(sex_logrank_p < 0.05, "Reject H0", "Fail to reject H0"),
+    ifelse(sex_gehan_p < 0.05, "Reject H0", "Fail to reject H0")
+  )
+)
+kable(sex_results, digits = 4, caption = "Sex Type Test Results")
+```
+- Based on Log Rank Test and Gehan P test, there is a significant evidence that there is no difference in survival between Male and Female.
+
+### 6.4 Continuous Variable Stratified Analysis
+
+* Null Hypothesis (H0): There is no difference in survival across age groups
+* Alternative Hypothesis (H1): At least one age group has different survival than others
+
+```{r age stratified analysis}
+# lets create age groups
+median_age = median(data$age)
+data$age_group <- ifelse(data$age <= median_age, 
+                         paste("<=", median_age, "years"),
+                         paste(">", median_age, "years"))
+surv_obj <- Surv(time = data$time, event = data$DEATH_EVENT)
+# Fit Kaplan-Meier curves
+km_age <- survfit(surv_obj ~ age_group, data = data)
+
+# Plot
+plot(km_age,
+     main = paste("Survival Curves by Age (Median Split at", median_age, "years)"),
+     xlab = "Time (days)",
+     ylab = "Survival Probability",
+     col = c("blue", "red"),
+     lwd = 2,)
+legend("topright", 
+       legend = c(paste("<=", median_age, "years"), paste(">", median_age, "years")),
+       col = c("blue", "red"),
+       lty = 1, lwd = 2)
+grid()
+
+# Log-rank test
+logrank_age <- survdiff(surv_obj ~ age_group, data = data, rho = 0)
+print("Log-rank Test for Age Groups:")
+print(logrank_age)
+
+# Gehan-Wilcoxon test
+gehan_age <- survdiff(surv_obj ~ age_group, data = data, rho = 1)
+print("Gehan-Wilcoxon Test for Age Groups:")
+print(gehan_age)
+
+# P-values
+age_logrank_p <- 1 - pchisq(logrank_age$chisq, df = 1)
+age_gehan_p <- 1 - pchisq(gehan_age$chisq, df = 1)
+
+# Summary table
+age_results <- data.frame(
+  Test = c("Log-rank", "Gehan-Wilcoxon"),
+  Chi_Square = c(logrank_age$chisq, gehan_age$chisq),
+  P_Value = c(age_logrank_p, age_gehan_p),
+  Decision = c(
+    ifelse(age_logrank_p < 0.05, "Reject H0", "Fail to reject H0"),
+    ifelse(age_gehan_p < 0.05, "Reject H0", "Fail to reject H0")
+  )
+)
+kable(age_results, digits = 4, caption = "Age Group Test Results")
+```
+- Based on Log Rank Test and Gehan P test, we can reject null hypothesis and conclude that atleast one age group has different survival than others
+
+* Null Hypothesis (H0): There is no difference in survival between patients with normal and elevated CPK levels
+* Alternative Hypothesis (H1): Patients with elevated CPK levels have different survival than those with normal CPK levels
+
+```{r CPK stratified analysis}
+median_cpk <- median(data$creatinine_phosphokinase)
+data$cpk_group <- ifelse(data$creatinine_phosphokinase <= median_cpk,
+                         paste("CPK <=", round(median_cpk), "mcg/L"),
+                         paste("CPK >", round(median_cpk), "mcg/L"))
+
+# Fit Kaplan-Meier curves
+km_cpk <- survfit(surv_obj ~ cpk_group, data = data)
+
+# Plot
+plot(km_cpk,
+     main = paste("Survival Curves by CPK Level (Median =", round(median_cpk), "mcg/L)"),
+     xlab = "Time (days)",
+     ylab = "Survival Probability",
+     col = c("blue", "orange"),
+     lwd = 2,)
+legend("topright", 
+       legend = c(paste("CPK <=", round(median_cpk)), paste("CPK >", round(median_cpk))),
+       col = c("blue", "orange"),
+       lty = 1, lwd = 2)
+grid()
+
+# Log-rank test
+logrank_cpk <- survdiff(surv_obj ~ cpk_group, data = data, rho = 0)
+print("Log-rank Test for CPK:")
+print(logrank_cpk)
+
+# Gehan-Wilcoxon test
+gehan_cpk <- survdiff(surv_obj ~ cpk_group, data = data, rho = 1)
+print("Gehan-Wilcoxon Test for CPK:")
+print(gehan_cpk)
+
+# P-values
+cpk_logrank_p <- 1 - pchisq(logrank_cpk$chisq, df = 1)
+cpk_gehan_p <- 1 - pchisq(gehan_cpk$chisq, df = 1)
+
+# Summary table
+cpk_results <- data.frame(
+  Test = c("Log-rank", "Gehan-Wilcoxon"),
+  Chi_Square = c(logrank_cpk$chisq, gehan_cpk$chisq),
+  P_Value = c(cpk_logrank_p, cpk_gehan_p),
+  Decision = c(
+    ifelse(cpk_logrank_p < 0.05, "Reject H0", "Fail to reject H0"),
+    ifelse(cpk_gehan_p < 0.05, "Reject H0", "Fail to reject H0")
+  )
+)
+kable(cpk_results, digits = 4, caption = "CPK Test Results")
+```
+
+- Based on Log Rank Test and Gehan P test, we fail to reject null hypotheis that there is a difference in survival between patients with normal and elevated CPK levels
+
+
+* Null Hypothesis (H0): There is no difference in survival between low and normal ejection fraction groups
+* Alternative Hypothesis (H1): Patients with low ejection fraction have different survival than those with normal ejection fraction
+
+```{r ejaction fraction}
+# Create ejection fraction groups (clinical cutoff at 40%)
+data$ef_group <- ifelse(data$ejection_fraction < 40, 
+                        "Low EF (<40%)", 
+                        "Normal EF (>=40%)")
+
+# Fit Kaplan-Meier curves
+km_ef <- survfit(surv_obj ~ ef_group, data = data)
+
+# Plot
+plot(km_ef,
+     main = "Survival Curves by Ejection Fraction",
+     xlab = "Time (days)",
+     ylab = "Survival Probability",
+     col = c("red", "green"),
+     lwd = 2)
+legend("topright", 
+       legend = c("Low EF (<40%)", "Normal EF (>=40%)"),
+       col = c("red", "green"),
+       lty = 1, lwd = 2)
+grid()
+
+# Log-rank test
+logrank_ef <- survdiff(surv_obj ~ ef_group, data = data, rho = 0)
+print("Log-rank Test for Ejection Fraction:")
+print(logrank_ef)
+
+# Gehan-Wilcoxon test
+gehan_ef <- survdiff(surv_obj ~ ef_group, data = data, rho = 1)
+print("Gehan-Wilcoxon Test for Ejection Fraction:")
+print(gehan_ef)
+
+# P-values
+ef_logrank_p <- 1 - pchisq(logrank_ef$chisq, df = 1)
+ef_gehan_p <- 1 - pchisq(gehan_ef$chisq, df = 1)
+
+# Summary table
+ef_results <- data.frame(
+  Test = c("Log-rank", "Gehan-Wilcoxon"),
+  Chi_Square = c(logrank_ef$chisq, gehan_ef$chisq),
+  P_Value = c(ef_logrank_p, ef_gehan_p),
+  Decision = c(
+    ifelse(ef_logrank_p < 0.05, "Reject H0", "Fail to reject H0"),
+    ifelse(ef_gehan_p < 0.05, "Reject H0", "Fail to reject H0")
+  )
+)
+kable(ef_results, digits = 4, caption = "Ejection Fraction Test Results")
+```
+
+* Null Hypothesis (H0): There is no difference in survival between patients with normal and elevated serum creatinine
+* Alternative Hypothesis (H1): Patients with elevated serum creatinine have different survival than those with normal levels
+
+```{r serum_creatinine}
+# Create creatinine groups (clinical cutoff at 1.5 mg/dL)
+data$creat_group <- ifelse(data$serum_creatinine <= 1.5,
+                           "Normal (<=1.5 mg/dL)",
+                           "Elevated (>1.5 mg/dL)")
+
+# Fit Kaplan-Meier curves
+km_creat <- survfit(surv_obj ~ creat_group, data = data)
+
+# Plot
+plot(km_creat,
+     main = "Survival Curves by Serum Creatinine",
+     xlab = "Time (days)",
+     ylab = "Survival Probability",
+     col = c("green", "red"),
+     lwd = 2)
+legend("topright", 
+       legend = c("Normal (<=1.5)", "Elevated (>1.5)"),
+       col = c("green", "red"),
+       lty = 1, lwd = 2)
+grid()
+
+# Log-rank test
+logrank_creat <- survdiff(surv_obj ~ creat_group, data = data, rho = 0)
+print("Log-rank Test for Serum Creatinine:")
+print(logrank_creat)
+
+# Gehan-Wilcoxon test
+gehan_creat <- survdiff(surv_obj ~ creat_group, data = data, rho = 1)
+print("Gehan-Wilcoxon Test for Serum Creatinine:")
+print(gehan_creat)
+
+# P-values
+creat_logrank_p <- 1 - pchisq(logrank_creat$chisq, df = 1)
+creat_gehan_p <- 1 - pchisq(gehan_creat$chisq, df = 1)
+
+# Summary table
+creat_results <- data.frame(
+  Test = c("Log-rank", "Gehan-Wilcoxon"),
+  Chi_Square = c(logrank_creat$chisq, gehan_creat$chisq),
+  P_Value = c(creat_logrank_p, creat_gehan_p),
+  Decision = c(
+    ifelse(creat_logrank_p < 0.05, "Reject H0", "Fail to reject H0"),
+    ifelse(creat_gehan_p < 0.05, "Reject H0", "Fail to reject H0")
+  )
+)
+kable(creat_results, digits = 4, caption = "Serum Creatinine Test Results")
+
+## overall results
+# Combine all results
+all_results <- data.frame(
+  Variable = c("Smoking","Sex", "Age", "Ejection Fraction", "CPK", "Serum Creatinine"),
+  LogRank_ChiSq = c(logrank_smoking$chisq,logrank_sex$chisq, logrank_age$chisq, 
+                    logrank_ef$chisq, logrank_cpk$chisq, logrank_creat$chisq),
+  LogRank_P = c(logrank_p,sex_logrank_p, age_logrank_p, ef_logrank_p, cpk_logrank_p, creat_logrank_p),
+  Gehan_ChiSq = c(gehan_smoking$chisq,gehan_sex$chisq, gehan_age$chisq, 
+                  gehan_ef$chisq, gehan_cpk$chisq, gehan_creat$chisq),
+  Gehan_P = c(gehan_p,sex_gehan_p ,age_gehan_p, ef_gehan_p, cpk_gehan_p, creat_gehan_p)
+)
+
+# Round values
+all_results$LogRank_ChiSq <- round(all_results$LogRank_ChiSq, 2)
+all_results$LogRank_P <- round(all_results$LogRank_P, 4)
+all_results$Gehan_ChiSq <- round(all_results$Gehan_ChiSq, 2)
+all_results$Gehan_P <- round(all_results$Gehan_P, 4)
+
+# Add significance indicators
+all_results$LogRank_Sig <- ifelse(all_results$LogRank_P < 0.05, "Significant", "Not Significant")
+all_results$Gehan_Sig <- ifelse(all_results$Gehan_P < 0.05, "Significant", "Not Significant")
+
+kable(all_results, caption = "Summary of All Statistical Tests")
+```
+
+# 7. Cox Proportional hazards Regression Analysis
+
+## 7.0 Table One stratified by Smoking
+```{r table one smoking}
+library(tableone)
+HFCR_names = names(data)
+HFCR_names = HFCR_names[!is.element(HFCR_names,c('time','DEATH_EVENT','smoking'))]
+
+# Convert all categorical variables at once
+categorical_vars <- c("anaemia", "diabetes", "high_blood_pressure", "smoking")
+data[categorical_vars] <- lapply(data[categorical_vars], function(x) factor(x, levels = c(0, 1), labels = c("No", "Yes")))
+data$sex <- factor(data$sex, levels = c(0, 1), labels = c("Female", "Male"))
+
+print(CreateTableOne(HFCR_names,strata = "DEATH_EVENT",data = data),showAllLevels=TRUE)
+```
+
+## 7.1 Univariate Models
+
+```{r univariate cox proportional hazards model}
+library(dplyr)
+library(ggplot2)
+
+HFCR_names = names(data)
+HFCR_names = HFCR_names[!is.element(HFCR_names,c('time','DEATH_EVENT','age_group','cpk_group','ef_group','creat_group'))]
+HFCR_names
+results_list = list()
+
+for (covar in HFCR_names) {
+  formula = as.formula(paste("Surv(time, DEATH_EVENT) ~", covar))
+  cox_fit <- coxph(formula, data = data)
+  cox_summary <- summary(cox_fit)
+  results_list[[covar]] <- data.frame(
+    Covariate = covar,
+    Beta = coef(cox_fit),
+    SE = cox_summary$coefficients[, "se(coef)"],
+    HR = exp(coef(cox_fit)),
+    HR_Lower_95 = cox_summary$conf.int[, "lower .95"],
+    HR_Upper_95 = cox_summary$conf.int[, "upper .95"],
+    Z_value = cox_summary$coefficients[, "z"],
+    P_value = cox_summary$coefficients[, "Pr(>|z|)"],
+    Concordance = cox_summary$concordance["C"],
+    stringsAsFactors = FALSE
+  )
+}
+
+cox_results_table <- do.call(rbind, results_list)
+rownames(cox_results_table) <- NULL
+
+# Display the results table
+print(cox_results_table)
+
+cox_results_formatted <- cox_results_table %>%
+  mutate(
+    Beta = round(Beta, 4),
+    SE = round(SE, 4),
+    HR = round(HR, 4),
+    HR_95CI = paste0(round(HR_Lower_95, 3), " - ", round(HR_Upper_95, 3)),
+    Z_value = round(Z_value, 3),
+    P_value = round(P_value, 4),
+    Significance = case_when(
+      P_value < 0.001 ~ "***",
+      P_value < 0.01 ~ "**",
+      P_value < 0.05 ~ "*",
+      P_value < 0.1 ~ ".",
+      TRUE ~ ""
+    ),
+    Concordance = round(Concordance, 3)
+  ) %>%
+  select(Covariate, Beta, SE, HR, HR_95CI, Z_value, P_value, Significance, Concordance)
+
+# Print formatted table
+print(cox_results_formatted)
+
+significant_covariates <- cox_results_formatted %>%
+  filter(P_value < 0.05) %>%
+  arrange(P_value)
+
+cat("\n=== SIGNIFICANT COVARIATES (p < 0.05) ===\n")
+print(significant_covariates)
+
+# Count by significance level
+cat("\n=== SIGNIFICANCE SUMMARY ===\n")
+cat("p < 0.001 (***): ", sum(cox_results_formatted$P_value < 0.001), "\n")
+cat("p < 0.01 (**):  ", sum(cox_results_formatted$P_value < 0.01), "\n")
+cat("p < 0.05 (*):   ", sum(cox_results_formatted$P_value < 0.05), "\n")
+cat("p < 0.1 (.):    ", sum(cox_results_formatted$P_value < 0.1), "\n")
+
+plot_data <- cox_results_formatted %>%
+  mutate(
+    Covariate = factor(Covariate, levels = rev(Covariate)),
+    Significant = P_value < 0.05
+  )
+
+# Forest plot
+plot_data <- cox_results_table
+plot_data$Significant <- plot_data$P_value < 0.05
+plot_data <- plot_data[order(plot_data$P_value), ]
+plot_data$Covariate <- factor(plot_data$Covariate, levels = plot_data$Covariate)
+
+# Create forest plot
+ggplot(plot_data, aes(x = HR, y = Covariate, color = Significant)) +
+  geom_point(size = 3) +
+  geom_errorbarh(aes(xmin = HR_Lower_95, xmax = HR_Upper_95), height = 0.2) +
+  geom_vline(xintercept = 1, linetype = "dashed", color = "red") +
+  scale_color_manual(values = c("FALSE" = "gray50", "TRUE" = "darkblue"),
+                     labels = c("Not Significant", "Significant (p<0.05)")) +
+  labs(title = "Univariate Cox Proportional Hazards Models",
+       subtitle = "Heart Failure Clinical Records Dataset",
+       x = "Hazard Ratio (95% CI)", y = "", color = "") +
+  theme_minimal() +
+  theme(legend.position = "bottom",
+        plot.title = element_text(face = "bold", size = 14))
+```
+
+## 7.2 Full Model
+
+- H0 :- All the covariates are zero
+- H1 :- Atleast one covariate is not zero
+
+```{r full cox model}
+surv_obj <- Surv(time = data$time, event = data$DEATH_EVENT)
+model_full <- coxph(surv_obj ~ age + anaemia + creatinine_phosphokinase + 
+                    diabetes + ejection_fraction + high_blood_pressure + 
+                    platelets + serum_creatinine + serum_sodium + 
+                    sex + smoking,
+                    data = data)
+
+# Extract full model results
+full_coefs <- summary(model_full)$coefficients
+full_hr <- summary(model_full)$conf.int
+
+# Create full model results table
+full_results <- data.frame(
+  Variable = rownames(full_coefs),
+  Coefficient = full_coefs[,1],
+  SE = full_coefs[,3],
+  HR = full_hr[,1],
+  HR_Lower = full_hr[,3],
+  HR_Upper = full_hr[,4],
+  Z = full_coefs[,4],
+  P_value = full_coefs[,5]
+)
+
+# Extract only needed univariate columns
+univariate_subset <- cox_results_table[, c("Covariate", "Beta")]
+names(univariate_subset) <- c("Variable", "Beta_Uni")
+
+# Merge with full results
+full_results <- merge(full_results, univariate_subset, by = "Variable", all.x = TRUE)
+
+# Round values
+full_results[,2:9] <- round(full_results[,2:9], 4)
+
+# Display table
+kable(full_results, 
+      caption = "Full Model - Cox Regression Results with Univariate Comparison",
+      row.names = FALSE) %>%
+  kable_styling(bootstrap_options = c("striped", "hover"),
+                font_size = 10,
+                full_width = FALSE) %>%
+  row_spec(which(full_results$P_value < 0.05), bold = TRUE, background = "#D7F3D7")
+```
+
+## 7.3 Clinical Varibles only Model
+
+- H0 :- All the covariates are zero
+- H1 :- Atleast one covariate is not zero
+
+```{r cox clinical variables}
+# Fit clinical model
+model_clinical <- coxph(surv_obj ~ age + ejection_fraction + high_blood_pressure + 
+                        anaemia + diabetes + smoking, 
+                        data = data)
+
+# Extract coefficients and hazard ratios
+clinical_coefs <- summary(model_clinical)$coefficients
+clinical_hr <- summary(model_clinical)$conf.int
+
+# Create results table
+clinical_results <- data.frame(
+  Variable = rownames(clinical_coefs),
+  Coefficient = clinical_coefs[,1],
+  SE = clinical_coefs[,3],
+  HR = clinical_hr[,1],
+  HR_Lower = clinical_hr[,3],
+  HR_Upper = clinical_hr[,4],
+  Z = clinical_coefs[,4],
+  P_value = clinical_coefs[,5]
+)
+
+# Extract univariate columns
+univariate_subset <- cox_results_table[, c("Covariate", "Beta")]
+names(univariate_subset) <- c("Variable", "Beta_Uni")
+
+# Merge with clinical results
+clinical_results <- merge(clinical_results, univariate_subset, by = "Variable", all.x = TRUE)
+
+# Round values
+clinical_results[,2:9] <- round(clinical_results[,2:9], 4)
+
+# Display table - REMOVE format = "latex"
+kable(clinical_results, 
+      caption = "Clinical Model - Cox Regression Results with Univariate Comparison",
+      row.names = FALSE) %>%
+  kable_styling(bootstrap_options = c("striped", "hover"),
+                font_size = 10,
+                full_width = FALSE) %>%
+  row_spec(which(clinical_results$P_value < 0.05), bold = TRUE, background = "#D7F3D7")
+```
+
+## 7.4 Laboratory Model (Lab values only)
+
+- H0 :- All the covariates are zero
+- H1 :- Atleast one covariate is not zero
+
+```{r lab model}
+# Model with laboratory values
+model_lab <- coxph(surv_obj ~ creatinine_phosphokinase + platelets + 
+                   serum_creatinine + serum_sodium,
+                   data = data)
+
+# Extract results
+lab_coefs <- summary(model_lab)$coefficients
+lab_hr <- summary(model_lab)$conf.int
+
+# Create results table
+lab_results <- data.frame(
+  Variable = rownames(lab_coefs),
+  Coefficient = lab_coefs[,1],
+  SE = lab_coefs[,3],
+  HR = lab_hr[,1],
+  HR_Lower = lab_hr[,3],
+  HR_Upper = lab_hr[,4],
+  Z = lab_coefs[,4],
+  P_value = lab_coefs[,5]
+)
+
+# Extract univariate columns
+univariate_subset <- cox_results_table[, c("Covariate", "Beta")]
+names(univariate_subset) <- c("Variable", "Beta_Uni")
+
+# Merge with lab results
+lab_results <- merge(lab_results, univariate_subset, by = "Variable", all.x = TRUE)
+
+# Round values
+lab_results[,2:9] <- round(lab_results[,2:9], 4)
+
+# Display table
+kable(lab_results, 
+      caption = "Laboratory Model - Cox Regression Results with Univariate Comparison",
+      row.names = FALSE) %>%
+  kable_styling(bootstrap_options = c("striped", "hover"), 
+                font_size = 10,
+                full_width = FALSE) %>%
+  row_spec(which(lab_results$P_value < 0.05), bold = TRUE, background = "#D7F3D7")
+```
+## 7.5 Significant Term only model
+
+```{r cox significant}
+# Model with significant covariates from univariate cox proportional model
+model_sig <- coxph(surv_obj ~ age+ejection_fraction+serum_creatinine+
+                   serum_sodium+high_blood_pressure,
+                   data = data)
+
+# Summary
+summary(model_sig)
+
+# Extract results
+sig_coefs <- summary(model_sig)$coefficients
+sig_hr <- summary(model_sig)$conf.int
+
+# Create results table
+sig_results <- data.frame(
+  Variable = rownames(sig_coefs),
+  Coefficient = sig_coefs[,1],
+  SE = sig_coefs[,3],
+  HR = sig_hr[,1],
+  HR_Lower = sig_hr[,3],
+  HR_Upper = sig_hr[,4],
+  Z = sig_coefs[,4],
+  P_value = sig_coefs[,5]
+)
+
+# Extract univariate columns
+univariate_subset <- cox_results_table[, c("Covariate", "Beta")]
+names(univariate_subset) <- c("Variable", "Beta_Uni")
+
+# Merge with lab results
+sig_results <- merge(sig_results, univariate_subset, by = "Variable", all.x = TRUE)
+
+# Round values
+sig_results[,2:9] <- round(sig_results[,2:9], 4)
+
+kable(sig_results, 
+      caption = "Significant Covariates Model - Cox Regression Results",
+      row.names = FALSE) %>%
+  kable_styling(bootstrap_options = c("striped", "hover"),
+                font_size = 10,
+                full_width = FALSE) %>%
+  row_spec(which(sig_results$P_value < 0.05), bold = TRUE, background = "#D7F3D7")
+
+```
+## 7.6 Reduced Model Suggested by Paper
+
+```{r reduced model}
+# Model with ejaction_fraction and serum_creatinine only as per paper
+model_reduced <- coxph(surv_obj ~ ejection_fraction+serum_creatinine,
+                   data = data)
+
+# Summary
+summary(model_reduced)
+
+# Extract results
+reduced_coefs <- summary(model_reduced)$coefficients
+reduced_hr <- summary(model_reduced)$conf.int
+
+# Create results table
+reduced_results <- data.frame(
+  Variable = rownames(reduced_coefs),
+  Coefficient = reduced_coefs[,1],
+  SE = reduced_coefs[,3],
+  HR = reduced_hr[,1],
+  HR_Lower = reduced_hr[,3],
+  HR_Upper = reduced_hr[,4],
+  Z = reduced_coefs[,4],
+  P_value = reduced_coefs[,5]
+)
+
+# Extract univariate columns
+univariate_subset <- cox_results_table[, c("Covariate", "Beta")]
+names(univariate_subset) <- c("Variable", "Beta_Uni")
+
+# Merge with lab results
+reduced_results <- merge(reduced_results, univariate_subset, by = "Variable", all.x = TRUE)
+
+# Round values
+reduced_results[,2:9] <- round(reduced_results[,2:9], 4)
+
+kable(reduced_results, 
+      caption = "Reduced Model from Paper - Cox Regression Results",
+      row.names = FALSE) %>%
+  kable_styling(bootstrap_options = c("striped", "hover"),
+                font_size = 10,
+                full_width = FALSE) %>%
+  row_spec(which(reduced_results$P_value < 0.05), bold = TRUE, background = "#D7F3D7")
+```
+
+## 7.7 Model Comparison
+
+```{r Model Cox Proportional hazards Model Comparison}
+pairwise_compare <- function(m1, m2, name1, name2) {
+  
+  # Get variable names
+  vars1 <- names(coef(m1))
+  vars2 <- names(coef(m2))
+  
+  # Check if nested: one set is subset of other
+  is_nested <- all(vars1 %in% vars2) | all(vars2 %in% vars1)
+  
+  # Get model statistics
+  aic1 <- AIC(m1)
+  aic2 <- AIC(m2)
+  conc1 <- m1$concordance[6]
+  conc2 <- m2$concordance[6]
+  
+  if (is_nested) {
+    # Likelihood Ratio Test
+    lrt <- anova(m1, m2, test = "Chisq")
+    
+    data.frame(
+      Model_1 = name1,
+      Model_2 = name2,
+      Method = "LRT",
+      ChiSq = round(lrt$Chisq[2], 3),
+      df = lrt$Df[2],
+      P_value = format.pval(lrt$`Pr(>|Chi|)`[2], eps = 0.001),
+      Significant = ifelse(lrt$`Pr(>|Chi|)`[2] < 0.05, "Yes*", "No"),
+      Delta_AIC = round(aic2 - aic1, 2),
+      Better_Model = ifelse(lrt$`Pr(>|Chi|)`[2] < 0.05, name2, "No difference"),
+      M1_Conc = round(conc1, 3),
+      M2_Conc = round(conc2, 3)
+    )
+  } else {
+    # AIC Comparison
+    delta_aic <- aic2 - aic1
+    better <- ifelse(abs(delta_aic) < 2, "Equivalent",
+                     ifelse(delta_aic < 0, name2, name1))
+    
+    data.frame(
+      Model_1 = name1,
+      Model_2 = name2,
+      Method = "AIC",
+      ChiSq = NA,
+      df = NA,
+      P_value = "N/A",
+      Significant = "N/A",
+      Delta_AIC = round(delta_aic, 2),
+      Better_Model = better,
+      M1_Conc = round(conc1, 3),
+      M2_Conc = round(conc2, 3)
+    )
+  }
+}
+
+# Run all comparisons
+pairwise_results <- rbind(
+  pairwise_compare(model_lab, model_sig, "Lab", "Sig Covar"),
+  pairwise_compare(model_lab, model_clinical, "Lab", "Clinical"),
+  pairwise_compare(model_lab, model_full, "Lab", "Full"),
+  pairwise_compare(model_lab, model_reduced, "Lab", "Reduced"),
+  pairwise_compare(model_sig, model_clinical, "Sig Covar", "Clinical"),
+  pairwise_compare(model_sig, model_full, "Sig Covar", "Full"),
+  pairwise_compare(model_sig, model_reduced, "Sig Covar", "Reduced"),
+  pairwise_compare(model_clinical, model_full, "Clinical", "Full"),
+  pairwise_compare(model_clinical, model_reduced, "Clinical", "Reduced"),
+  pairwise_compare(model_reduced, model_full, "Reduced", "Full")
+)
+
+# Display with color coding
+kable(pairwise_results, 
+      caption = "Pairwise Model Comparisons (Automatic Method Selection)",
+      row.names = FALSE) %>%
+  kable_styling(bootstrap_options = c("striped", "hover", "condensed"), 
+                full_width = FALSE) %>%
+  column_spec(3, bold = TRUE, 
+              color = ifelse(pairwise_results$Method == "LRT", "blue", "green")) %>%
+  column_spec(9, bold = TRUE) %>%
+  row_spec(which(pairwise_results$Method == "AIC"), 
+           background = "#FFFACD")
+
+```
+
+## 8.1 Uncovering Interaction Terms
+
+```{r interac terms}
+
+data_rsf <- data
+
+# Convert all character columns to factors
+char_cols <- sapply(data_rsf, is.character)
+data_rsf[char_cols] <- lapply(data_rsf[char_cols], as.factor)
+
+# Verify
+cat("Character columns converted:\n")
+print(names(data_rsf)[char_cols])
+
+cat("\nData structure:\n")
+str(data_rsf)
+
+# ============================================
+# STEP 2: FIT RANDOM SURVIVAL FOREST
+# ============================================
+
+library(randomForestSRC)
+
+# Ensure DEATH_EVENT and time are numeric for Surv()
+data_rsf$DEATH_EVENT <- as.numeric(as.character(data_rsf$DEATH_EVENT))
+data_rsf$time <- as.numeric(data_rsf$time)
+
+# Fit Random Survival Forest
+cat("Fitting Random Survival Forest...\n\n")
+
+rsf_model <- rfsrc(Surv(time, DEATH_EVENT) ~ age + anaemia + 
+                   creatinine_phosphokinase + diabetes + ejection_fraction + 
+                   high_blood_pressure + platelets + serum_creatinine + 
+                   serum_sodium + sex + smoking,
+                   data = data_rsf,
+                   ntree = 1000,
+                   importance = TRUE,
+                   seed = 123)
+
+# Display results
+print(rsf_model)
+
+# Get variable importance
+vimp <- rsf_model$importance
+vimp_sorted <- sort(vimp, decreasing = TRUE)
+
+cat("\n========================================\n")
+cat("VARIABLE IMPORTANCE\n")
+cat("========================================\n\n")
+print(vimp_sorted)
+
+# Plot variable importance
+par(mar = c(5, 10, 4, 2))
+barplot(vimp_sorted, 
+        horiz = TRUE,
+        las = 1,
+        main = "Variable Importance from Random Survival Forest",
+        xlab = "Importance",
+        col = "steelblue",
+        cex.names = 0.8)
+
+# ============================================
+# STEP 3: TEST FOR INTERACTION TERMS
+# ============================================
+
+library(survival)
+library(knitr)
+library(kableExtra)
+
+# Extract top 5 variables from RSF
+vimp <- rsf_model$importance
+top_vars <- names(sort(vimp, decreasing = TRUE)[1:5])
+
+cat("========================================\n")
+cat("TOP 5 VARIABLES FOR INTERACTION TESTING\n")
+cat("========================================\n\n")
+print(top_vars)
+
+# Test all pairwise interactions
+cat("\n========================================\n")
+cat("TESTING PAIRWISE INTERACTIONS\n")
+cat("========================================\n\n")
+
+interaction_results <- data.frame()
+
+# Use original data (not data_rsf) for Cox models
+surv_obj <- Surv(time = data$time, event = data$DEATH_EVENT)
+
+for (i in 1:(length(top_vars)-1)) {
+  for (j in (i+1):length(top_vars)) {
+    var1 <- top_vars[i]
+    var2 <- top_vars[j]
+    
+    cat("Testing:", var1, "x", var2, "...")
+    
+    # Model without interaction
+    formula_base <- as.formula(paste("Surv(time, DEATH_EVENT) ~", 
+                                    paste(top_vars, collapse = " + ")))
+    model_base <- coxph(formula_base, data = data)
+    
+    # Model with interaction
+    formula_int <- as.formula(paste("Surv(time, DEATH_EVENT) ~", 
+                                   paste(top_vars, collapse = " + "), "+",
+                                   var1, ":", var2))
+    model_int <- coxph(formula_int, data = data)
+    
+    # Likelihood ratio test
+    lrt <- anova(model_base, model_int)
+    
+    # Get interaction coefficient
+    int_coef <- summary(model_int)$coefficients
+    int_name <- paste(var1, var2, sep = ":")
+    
+    if(int_name %in% rownames(int_coef)) {
+      int_beta <- int_coef[int_name, "coef"]
+      int_se <- int_coef[int_name, "se(coef)"]
+      int_pval <- int_coef[int_name, "Pr(>|z|)"]
+      int_hr <- exp(int_beta)
+    } else {
+      int_beta <- NA
+      int_se <- NA
+      int_pval <- NA
+      int_hr <- NA
+    }
+    
+    cat(" p =", round(lrt$`Pr(>|Chi|)`[2], 4), "\n")
+    
+    interaction_results <- rbind(interaction_results, data.frame(
+      Var1 = var1,
+      Var2 = var2,
+      Interaction = int_name,
+      Beta = int_beta,
+      SE = int_se,
+      HR = int_hr,
+      P_value = int_pval,
+      LRT_ChiSq = lrt$Chisq[2],
+      LRT_P = lrt$`Pr(>|Chi|)`[2],
+      AIC_base = AIC(model_base),
+      AIC_int = AIC(model_int),
+      Delta_AIC = AIC(model_int) - AIC(model_base)
+    ))
+  }
+}
+
+# Round values
+interaction_results[, 4:12] <- round(interaction_results[, 4:12], 4)
+
+# Sort by LRT p-value
+interaction_results <- interaction_results[order(interaction_results$LRT_P), ]
+
+# Add significance indicator
+interaction_results$Significant <- ifelse(interaction_results$LRT_P < 0.001, "***",
+                                         ifelse(interaction_results$LRT_P < 0.01, "**",
+                                                ifelse(interaction_results$LRT_P < 0.05, "*",
+                                                       ifelse(interaction_results$LRT_P < 0.10, ".", ""))))
+
+# Display results
+cat("\n========================================\n")
+cat("INTERACTION TESTING RESULTS\n")
+cat("========================================\n\n")
+
+kable(interaction_results, 
+      caption = "Pairwise Interaction Testing Results (Top 5 Variables)",
+      row.names = FALSE,
+      align = c('l', 'l', 'l', rep('r', 10))) %>%
+  kable_styling(bootstrap_options = c("striped", "hover"), 
+                font_size = 8,
+                full_width = FALSE) %>%
+  row_spec(which(interaction_results$LRT_P < 0.05), 
+           bold = TRUE, background = "#D7F3D7") %>%
+  column_spec(13, bold = TRUE)
+
+# Summary
+cat("\n========================================\n")
+cat("SUMMARY\n")
+cat("========================================\n\n")
+
+significant <- interaction_results[interaction_results$LRT_P < 0.05, ]
+marginal <- interaction_results[interaction_results$LRT_P >= 0.05 & interaction_results$LRT_P < 0.10, ]
+
+cat("Significant interactions (p < 0.05):", nrow(significant), "\n")
+if(nrow(significant) > 0) {
+  cat("\n")
+  print(significant[, c("Interaction", "Beta", "HR", "LRT_P")])
+}
+
+cat("\nMarginal interactions (0.05 <= p < 0.10):", nrow(marginal), "\n")
+if(nrow(marginal) > 0) {
+  cat("\n")
+  print(marginal[, c("Interaction", "Beta", "HR", "LRT_P")])
+}
+
+cat("\nNon-significant interactions (p >= 0.10):", 
+    nrow(interaction_results) - nrow(significant) - nrow(marginal), "\n")
+
+# ============================================
+# FIT MODELS WITH INTERACTIONS
+# ============================================
+
+# Model 2: With 2 significant interactions
+model_2int <- coxph(surv_obj ~ age + ejection_fraction + serum_creatinine +
+                    serum_sodium + high_blood_pressure +
+                    ejection_fraction:age + 
+                    age:creatinine_phosphokinase,
+                    data = data)
+
+# Model 3: With 3 interactions (including marginal)
+model_3int <- coxph(surv_obj ~ age + ejection_fraction + serum_creatinine +
+                    serum_sodium + high_blood_pressure +
+                    ejection_fraction:age + 
+                    age:creatinine_phosphokinase +
+                    serum_creatinine:serum_sodium,
+                    data = data)
+
+# ============================================
+# COMPARE USING AIC
+# ============================================
+
+comparison <- data.frame(
+  Model = c("Significant Covariates (No Interactions)", 
+            "With 2 Interactions",
+            "With 3 Interactions"),
+  Parameters = c(length(coef(model_sig)), 
+                length(coef(model_2int)),
+                length(coef(model_3int))),
+  AIC = c(AIC(model_sig), 
+          AIC(model_2int),
+          AIC(model_3int)),
+  Delta_AIC = c(0,
+                AIC(model_2int) - AIC(model_sig),
+                AIC(model_3int) - AIC(model_sig)),
+  Concordance = c(model_sig$concordance[6], 
+                  model_2int$concordance[6],
+                  model_3int$concordance[6])
+)
+
+comparison[, 3:5] <- round(comparison[, 3:5], 2)
+
+# Highlight best AIC
+best_row <- which.min(comparison$AIC)
+
+kable(comparison, 
+      caption = "AIC Comparison: Models with Interaction Terms",
+      row.names = FALSE) %>%
+  kable_styling(bootstrap_options = c("striped", "hover"), 
+                full_width = FALSE) %>%
+  row_spec(best_row, bold = TRUE, background = "#D7F3D7")
+
+# Print best model
+cat("\nBest Model by AIC:", comparison$Model[best_row], "\n")
+cat("AIC:", comparison$AIC[best_row], "\n")
+```
+## 8.2 Using AIC to select optimum model
+
+```{r AIC coxph}
+# Stepwise selection with AIC
+# scope defines the search space
+result_step <- step(model_full, 
+                   scope = list(upper = ~ age + anaemia + creatinine_phosphokinase + 
+                                         diabetes + ejection_fraction + high_blood_pressure + 
+                                         platelets + serum_creatinine + serum_sodium + 
+                                         sex + smoking,
+                               lower = ~ 1),  # Can go down to intercept only
+                   direction = "both",  # Forward and backward
+                   trace = 1)  # Show steps
+
+# Display final model
+cat("\n========================================\n")
+cat("FINAL SELECTED MODEL\n")
+cat("========================================\n\n")
+
+summary(result_step)
+
+cat("\n========================================\n")
+cat("Running stepwise selection WITH interactions...\n")
+cat("========================================\n\n")
+
+result_step_int <- step(model_3int, 
+                       scope = list(upper = ~ age + anaemia + creatinine_phosphokinase + 
+                                             diabetes + ejection_fraction + high_blood_pressure + 
+                                             platelets + serum_creatinine + serum_sodium + 
+                                             sex + smoking +
+                                             ejection_fraction:age + 
+                                             age:creatinine_phosphokinase +
+                                             serum_creatinine:serum_sodium,
+                                   lower = ~ 1),
+                       direction = "both",
+                       trace = 1)
+
+cat("\n========================================\n")
+cat("FINAL SELECTED MODEL (WITH INTERACTIONS)\n")
+cat("========================================\n\n")
+summary(result_step_int)
+
+# ============================================
+# COMPARE BOTH MODELS
+# ============================================
+
+cat("\n========================================\n")
+cat("MODEL COMPARISON\n")
+cat("========================================\n\n")
+
+comparison <- data.frame(
+  Model = c("Stepwise (No Interactions)", "Stepwise (With Interactions)"),
+  Parameters = c(length(coef(result_step)), length(coef(result_step_int))),
+  AIC = c(AIC(result_step), AIC(result_step_int)),
+  BIC = c(BIC(result_step), BIC(result_step_int)),
+  Concordance = c(result_step$concordance[6], result_step_int$concordance[6])
+)
+
+comparison[, 3:5] <- round(comparison[, 3:5], 2)
+comparison$Delta_AIC <- comparison$AIC - min(comparison$AIC)
+
+kable(comparison, 
+      caption = "Stepwise Model Comparison",
+      row.names = FALSE) %>%
+  kable_styling(bootstrap_options = c("striped", "hover"), full_width = FALSE) %>%
+  row_spec(which.min(comparison$AIC), bold = TRUE, background = "#D7F3D7")
+
+# Winner
+cat("\n========================================\n")
+cat("BEST MODEL BY AIC\n")
+cat("========================================\n\n")
+cat("Winner:", comparison$Model[which.min(comparison$AIC)], "\n")
+cat("AIC:", min(comparison$AIC), "\n")
+cat("Parameters:", comparison$Parameters[which.min(comparison$AIC)], "\n")
+
+# Check if interactions were kept
+if(which.min(comparison$AIC) == 2) {
+  interaction_terms <- grep(":", names(coef(result_step_int)), value = TRUE)
+  if(length(interaction_terms) > 0) {
+    cat("\nInteractions retained:\n")
+    print(interaction_terms)
+  } else {
+    cat("\nNo interactions retained by stepwise selection\n")
+  }
+}
+
+```
+
+## 9.1 Martingale Residuals
+```{r martingale resids}
+
+smoothSEcurve = function(yy,xx){
+  xx.list = min(xx) + ( (0:100)/100 )*( max(xx)-min(xx)) # make list of x values
+yy.xx = predict(loess(yy~xx),se=T,newdata = data.frame(xx=xx.list))
+lines(yy.xx$fit ~ xx.list,lwd=2)
+lines(yy.xx$fit - qt(0.975,yy.xx$df)*yy.xx$se.fit~xx.list,lty=2)
+lines(yy.xx$fit + qt(0.975,yy.xx$df)*yy.xx$se.fit~xx.list,lty=2)
+}
+
+summary(result_step)
+rr_final = residuals(result_step,type = "martingale")
+oldpar = par(mfrow = c(1,2))
+
+plot(rr_final~age,data = data)
+smoothSEcurve(rr_final,data$age)
+title("Martingale residuals \n versus age")
+
+plot(rr_final ~ anaemia,data = data)
+title("Martingale residuals \n versus anaemia")
+
+plot(rr_final~creatinine_phosphokinase,data = data)
+smoothSEcurve(rr_final,data$creatinine_phosphokinase)
+title("Martingale residuals \n versus creatinine_phosphokinase")
+
+plot(rr_final~log(creatinine_phosphokinase),data = data)
+smoothSEcurve(rr_final,log(data$creatinine_phosphokinase))
+title("Martingale residuals \n versus log creatinine_phosphokinase")
+
+plot(rr_final~ejection_fraction,data = data)
+smoothSEcurve(rr_final,data$ejection_fraction)
+title("Martingale residuals \n versus ejaction_fraction")
+
+plot(rr_final ~ high_blood_pressure,data = data)
+title("Martingale residuals \n versus High BP")
+
+plot(rr_final~serum_creatinine,data = data)
+smoothSEcurve(rr_final,(data$serum_creatinine))
+title("Martingale residuals \n versus serum_creatinine")
+
+plot(rr_final~serum_sodium,data = data)
+smoothSEcurve(rr_final,data$serum_sodium)
+title("Martingale residuals \n versus serum_sodium")
+par(oldpar)
+
+# deviance residuals
+plot(residuals(result_step,type = "deviance"))
+abline(h=0)
+title("Deviance residuals for final model")
+
+## looks like model needs some adjustments
+library(splines)
+final_model <- coxph(surv_obj ~ age + 
+                     log(ejection_fraction) + 
+                     high_blood_pressure + 
+                     serum_creatinine, 
+                     data = data)
+
+summary(final_model)
+```
+## 8.2 Complete Model Diagnostics
+
+```{r model diagnostics}
+# ===== MODEL DIAGNOSTICS =====
+
+# 1. Model Summary
+summary(final_model)
+
+# 2. Martingale Residuals - Check functional form
+rr_final <- residuals(final_model, type = "martingale")
+
+# Function for smooth curves with confidence bands
+smoothSEcurve <- function(yy, xx) {
+  xx.list <- min(xx) + ((0:100)/100) * (max(xx) - min(xx))
+  yy.xx <- predict(loess(yy ~ xx), se = T, newdata = data.frame(xx = xx.list))
+  lines(yy.xx$fit ~ xx.list, lwd = 2)
+  lines(yy.xx$fit - qt(0.975, yy.xx$df) * yy.xx$se.fit ~ xx.list, lty = 2)
+  lines(yy.xx$fit + qt(0.975, yy.xx$df) * yy.xx$se.fit ~ xx.list, lty = 2)
+}
+
+# Plot martingale residuals
+par(mfrow = c(2, 3))
+
+# Age (should be flat now with splines)
+plot(rr_final ~ age, data = data, main = "Martingale residuals\nvs age")
+smoothSEcurve(rr_final, data$age)
+abline(h = 0, col = "red", lty = 2)
+
+# Ejection fraction
+plot(rr_final ~ ejection_fraction, data = data, 
+     main = "Martingale residuals\nvs log(ejection_fraction)")
+smoothSEcurve(rr_final, data$ejection_fraction)
+abline(h = 0, col = "red", lty = 2)
+
+# Serum creatinine
+plot(rr_final ~ serum_creatinine, data = data, 
+     main = "Martingale residuals\nvs log(serum_creatinine)")
+smoothSEcurve(rr_final, data$serum_creatinine)
+abline(h = 0, col = "red", lty = 2)
+
+
+# Categorical: High BP
+boxplot(rr_final ~ high_blood_pressure, data = data,
+        main = "Martingale residuals\nvs High BP")
+abline(h = 0, col = "red", lty = 2)
+
+par(mfrow = c(1, 1))
+
+# 3. Deviance Residuals - Check for outliers
+dev_resid <- residuals(final_model, type = "deviance")
+plot(dev_resid, ylab = "Deviance Residuals", 
+     main = "Deviance Residuals for Final Model")
+abline(h = 0, col = "red", lwd = 2)
+abline(h = c(-2, 2), col = "blue", lty = 2)
+
+# Identify influential observations
+influential <- which(abs(dev_resid) > 2.5)
+if(length(influential) > 0) {
+  cat("\nInfluential observations (|deviance| > 2.5):\n")
+  print(influential)
+  cat("\nNumber of influential observations:", length(influential), "\n")
+}
+
+# 4. Check proportional hazards assumption
+par(mfrow=c(2,2))
+ph_test <- cox.zph(final_model,transform="km")
+print(ph_test)
+plot(ph_test)
+```
+
+## Model Comparison Results
+
+Pairwise likelihood ratio tests were conducted to compare model performance. Key findings:
+
+**Laboratory Model Performance:**
+All models significantly outperformed the Laboratory model (all p < 0.001), indicating that laboratory values alone are insufficient for predicting mortality.
+
+**Critical Comparison - Sig Covar vs Full Model:**
+The comparison between the Significant Covariates model and Full model revealed **no significant difference** (chisq = 8.204, df = 6, p = 0.224). Despite the Full model having 6 additional parameters, it does not provide significantly better fit than the simpler Significant Covariates model.
+
+**Model Concordance:**
+- Full Model: C = 0.741 (best discrimination)
+- Sig Covar: C = 0.729 (nearly equivalent)
+- Clinical: C = 0.705
+- Reduced: C = 0.679
+- Laboratory: C = 0.638 (poorest discrimination)
+
+**Recommendation:**
+Following the principle of parsimony, the **Significant Covariates model** is selected as optimal. It achieves comparable predictive performance to the Full model (difference in C = 0.012) while using substantially fewer parameters, making it more clinically interpretable and practical for implementation.
+
+# 8. Key Findings Summary
+
+Based on the descriptive analysis of the Heart Failure Clinical Records dataset:
+
+1. **Sample Characteristics**: The dataset contains 299 patients with a mean age of approximately 60 years, with follow-up periods ranging from 4 to 285 days.
+
+2. **Mortality Rate**: The overall mortality rate during the follow-up period was approximately 32%, indicating a high-risk population suitable for survival analysis.
+
+3. **Clinical Features**: The dataset includes important cardiovascular biomarkers such as ejection fraction, serum creatinine, and CPK enzyme levels, along with comorbidity indicators.
+
+4. **Data Quality**: The dataset is complete with no missing values, making it ideal for statistical analysis.
+
+This comprehensive descriptive analysis provides the foundation for subsequent survival analysis modeling, including Kaplan-Meier estimation, Cox proportional hazards regression, and other advanced survival analysis techniques.
+
+# References
+
+Chicco, D., & Jurman, G. (2020). Machine learning can predict survival of patients with heart failure from serum creatinine and ejection fraction alone. BMC Medical Informatics and Decision Making, 20(1), 16. https://doi.org/10.1186/s12911-020-1023-5
+
+Heart Failure Clinical Records Dataset. (2020). UCI Machine Learning Repository. https://doi.org/10.24432/C5Z89R
